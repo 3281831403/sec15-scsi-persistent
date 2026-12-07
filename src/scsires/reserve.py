@@ -47,7 +47,10 @@ def _hex(value, width):
 
 
 def _key(value):
-    return _hex(value, 16)
+    folded = _hex(value, 16)
+    if folded == "0" * 16:
+        raise ValueError(ERROR)
+    return folded
 
 
 def _flag(value):
@@ -86,12 +89,17 @@ def parse_table(state):
     keys = []
     for entry in registrants:
         folded = _key(entry)
+        if folded in keys:
+            raise ValueError(ERROR)
         keys.append(folded)
+    keys = sorted(keys)
     holder = state["holder"]
     if kind == "none":
-        pass
+        if holder != "":
+            raise ValueError(ERROR)
     else:
-        pass
+        if not isinstance(holder, str) or holder not in keys:
+            raise ValueError(ERROR)
     return {
         "generation": generation,
         "type": kind,
@@ -102,10 +110,14 @@ def parse_table(state):
 
 def token(state):
     """Fold the reservation table into the status token."""
-    folded = parse_table(state)
+    return _digest(parse_table(state))
+
+
+def _digest(folded):
     material = "|".join(
         (
             "scsi-pr",
+            folded["type"],
             folded["generation"],
             ",".join(folded["registrants"]),
             folded["holder"] or "-",
@@ -125,12 +137,14 @@ def may_change(table, command, key, force):
     if key not in table["registrants"]:
         raise ValueError(ERROR)
     if command == "unregister":
-        if key == table["holder"]:
+        if key == table["holder"] and not force:
             raise ValueError(ERROR)
         if len(table["registrants"]) == 1:
             raise ValueError(ERROR)
         return True
     if command == "reserve":
+        if table["type"] != "none" and not force:
+            raise ValueError(ERROR)
         return True
     if command == "release":
         if table["type"] == "none":
@@ -225,7 +239,13 @@ def run_reserve(request, policy=DEFAULT_POLICY):
     except (ValueError, TypeError):
         return _reject("ownership", "ownership_invalid")
     updated = _next(table, request["command"], key, kind)
-    updated["generation"] = "%08x" % (int(table["generation"], 16) + 1)
+    try:
+        parse_table(updated)
+    except (ValueError, TypeError):
+        return _reject("generation", "generation_invalid")
+    updated["generation"] = "%08x" % (
+        (int(table["generation"], 16) + 1) & 0xFFFFFFFF
+    )
     return {
         "state": "done",
         "stage": "generation",
@@ -236,5 +256,5 @@ def run_reserve(request, policy=DEFAULT_POLICY):
         "type": updated["type"],
         "holder": updated["holder"],
         "registrants": list(updated["registrants"]),
-        "token": token(updated),
+        "token": _digest(updated),
     }
